@@ -297,3 +297,9 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+    if not items:
+        print(f"[스킵] {parent_dept_name} {dept_name}: 데이터 항목을 찾지 못함 (구조 변경 가능성)")
+        print("  응답 앞부분:", response.text[:300].replace("\n", " "))
+        print("  icon 클래스 샘플:", sorted(set(re.findall(r"icon-[\w-]+", response.text)))[:15])
+        return None, None
