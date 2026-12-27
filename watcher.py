@@ -72,6 +72,11 @@ def fetch_month_html(dept_id: str, year: int, month: int) -> str:
     if not _key_logged:
         print(f"[진단] getKnpsKey status={kr.status_code}, 길이={len(kr.text)}, "
               f"쿠키이름={list(session.cookies.keys())}")
+        try:
+            kj = kr.json()
+            print("[진단] 키 응답 구조:", {k: (type(v).__name__, len(str(v))) for k, v in kj.items()} if isinstance(kj, dict) else type(kj).__name__)
+        except Exception:
+            print("[진단] 키 응답이 JSON 아님, 앞 10자:", kr.text[:10].replace("\n", " "))
         _key_logged = True
 
     # 2) 월별 현황 조회 (브라우저의 폼 제출과 동일)
