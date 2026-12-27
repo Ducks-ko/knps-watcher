@@ -60,9 +60,6 @@ def next_year_month(year: int, month: int) -> tuple:
 
 def fetch_month_text(dept_id: str, year: int, month: int) -> str:
     """해당 공원의 특정 연/월 페이지를 가져와서 순수 텍스트로 변환"""
-    print(f"[진단] {park_name} {ym_key}: 길이={len(text)}, '생활관' 포함={'생활관' in text}, '잔여' 포함={'잔여' in text}")
-    if park_name == "내장산":
-        print("[진단] 응답 앞부분:", text[:500].replace("\n", " | "))
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
         "X-Requested-With": "XMLHttpRequest",
@@ -170,6 +167,9 @@ def main():
             ym_key = f"{year:04d}-{month:02d}"
             try:
                 text = fetch_month_text(dept_id, year, month)
+                print(f"[진단] {park_name} {ym_key}: 길이={len(text)}, '생활관' 포함={'생활관' in text}, '잔여' 포함={'잔여' in text}")
+                if park_name == "내장산":
+                    print("[진단] 응답 앞부분:", text[:500].replace("\n", " | "))
                 rendered = detect_rendered_month(text)
                 if rendered and rendered != (year, month):
                     # 요청한 달과 실제로 렌더링된 달이 다르면 콘솔에 경고만 남김
