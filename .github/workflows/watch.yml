@@ -2,7 +2,7 @@ name: KNPS 탐방 체크 v2
 
 on:
   schedule:
-    - cron: "*/10 * * * *"
+    - cron: "*/15 * * * *"
   workflow_dispatch: {}
 
 permissions:
