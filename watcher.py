@@ -72,12 +72,18 @@ def next_year_month(year: int, month: int) -> tuple:
 
 
 def fetch_month_html(page, dept_id: str, year: int, month: int) -> str:
-    """사이트의 getData 함수를 그대로 호출해서 월 달력을 받는다."""
+    """월별 조회 화면에서 사이트의 getData 함수를 호출해 달력을 받는다."""
+    args = [dept_id, str(year), f"{month:02d}"]
+
+    # getData가 없는 화면이면, 한 번 제출해서 월별 화면으로 먼저 이동
+    if not page.evaluate("() => typeof getData === 'function'"):
+        with page.expect_navigation(wait_until="domcontentloaded", timeout=30000):
+            page.evaluate(SUBMIT_JS, args)
+        has_fn = page.evaluate("() => typeof getData === 'function'")
+        print(f"[진단] 월별 화면 이동, getData 있음={has_fn}")
+
     with page.expect_navigation(wait_until="domcontentloaded", timeout=30000):
-        page.evaluate(
-            "([d, y, m]) => { getData(d, y, m, '01'); }",
-            [dept_id, str(year), f"{month:02d}"],
-        )
+        page.evaluate("([d, y, m]) => { getData(d, y, m, '01'); }", args)
     return page.content()
 
 
