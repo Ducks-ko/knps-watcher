@@ -1,16 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-국립공원 생태탐방원 잔여 알림 스크립트
-=======================================
-하는 일:
-  1. 선택한 국립공원 생태탐방원의 '이번 달' + '다음 달' 잔여 현황을 확인
-  2. 알림 대상 날짜(토요일 및 '연휴 마지막날을 제외한' 휴일) 중 잔여(생활관)가
-     0개보다 많은 날짜를 찾음
-  3. 지난번 확인 때와 비교해서 "새로 자리가 생긴" 날짜만 텔레그램으로 알림
-  4. 확인 결과는 state.json 파일에 저장해서 다음 실행 때 비교 기준으로 사용
-
-파이썬을 잘 몰라도 됩니다 - 이 파일은 수정할 필요 없이 그대로 쓰시면 됩니다.
-감시할 공원을 바꾸고 싶으면 아래 PARKS 딕셔너리만 편집하면 됩니다.
+국립공원 생태탐방원 잔여 알림 스크립트 (진단 출력 포함)
 """
 
 import json
@@ -21,10 +11,6 @@ from datetime import date, timedelta
 import requests
 import holidays
 
-# ----------------------------------------------------------------------
-# 1) 감시할 공원 목록 (필요하면 이 딕셔너리만 수정하세요)
-#    "화면에 표시될 이름": "deptId 코드"
-# ----------------------------------------------------------------------
 PARKS = {
     "북한산": "B971002",
     "설악산": "B301002",
@@ -34,21 +20,16 @@ PARKS = {
     "계룡산": "B163001",
 }
 
-# 개발자도구에서 확인한 다음달 조회용 엔드포인트 (POST 방식으로 추정)
 URL = "https://reservation.knps.or.kr/eco/searchEcoMonthReservation.do"
 STATE_FILE = "state.json"
 
-# 텔레그램 봇 토큰/채팅ID는 코드에 직접 적지 않고, 환경변수(비밀값)로 받습니다.
 TELEGRAM_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN")
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID")
 
 KR_HOLIDAYS = holidays.KR()
 
-# 날짜 블록을 찾는 정규식: "13 월", "25 토" 같은 패턴
 DAY_RE = re.compile(r"(\d{1,2})\s*(일|월|화|수|목|금|토)(?!\S)")
-# 그 날짜 블록 안에서 "생활관 : 잔여 14 개" 같은 잔여 개수를 찾는 정규식
 COUNT_RE = re.compile(r"생활관\s*:\s*잔여\s*\*?\s*(\d+)\s*\*?\s*개")
-# 응답에 실제로 어떤 년/월이 표시되고 있는지 확인하기 위한 정규식 (디버그용)
 MONTH_HEADER_RE = re.compile(r"(\d{4})년\s*(\d{1,2})월")
 
 
@@ -70,8 +51,8 @@ def fetch_month_text(dept_id: str, year: int, month: int) -> str:
         "month": f"{month:02d}",
         "ctgType": "01",
     }
-    # POST로 시도 (개발자도구에서 Form Data로 확인된 값들)
     res = requests.post(URL, data=payload, headers=headers, timeout=15)
+    print(f"[진단] {dept_id} {year}-{month:02d}: status={res.status_code}, 응답크기={len(res.text)}")
     res.raise_for_status()
 
     from bs4 import BeautifulSoup
@@ -80,10 +61,6 @@ def fetch_month_text(dept_id: str, year: int, month: int) -> str:
 
 
 def parse_availability(text: str) -> dict:
-    """
-    텍스트에서 '일자 -> 생활관 잔여수' 딕셔너리를 만든다.
-    예: {5: 0, 13: 14, 19: 1, ...}
-    """
     matches = list(DAY_RE.finditer(text))
     result = {}
     for i, m in enumerate(matches):
@@ -107,21 +84,10 @@ def detect_rendered_month(text: str):
 
 
 def is_off_day(d: date) -> bool:
-    """토/일/공휴일이면 True (그냥 '쉬는 날' 여부만 판단)"""
     return d.weekday() >= 5 or d in KR_HOLIDAYS
 
 
 def is_alert_day(d: date) -> bool:
-    """
-    알림 대상 여부 판정.
-    규칙: '쉬는 날(토/일/공휴일)' 이면서 '바로 다음날도 쉬는 날'인 경우만 알림.
-
-    이 규칙 하나로 아래가 전부 자동으로 처리됩니다:
-      - 토요일: 다음날(일요일)은 항상 쉬는 날 -> 항상 포함
-      - 평범한 일요일(다음날 월요일이 근무일): 제외
-      - 연휴 중간 날짜(다음날도 연휴): 포함
-      - 연휴 마지막 날(다음날이 근무일): 제외 (일요일이 연휴 마지막날인 경우도 포함)
-    """
     if not is_off_day(d):
         return False
     return is_off_day(d + timedelta(days=1))
@@ -158,7 +124,7 @@ def main():
 
     old_state = load_state()
     new_state = {}
-    newly_available = []  # (공원이름, 날짜) 리스트
+    newly_available = []
 
     for park_name, dept_id in PARKS.items():
         park_state = {}
@@ -167,19 +133,20 @@ def main():
             ym_key = f"{year:04d}-{month:02d}"
             try:
                 text = fetch_month_text(dept_id, year, month)
-                print(f"[진단] {park_name} {ym_key}: 길이={len(text)}, '생활관' 포함={'생활관' in text}, '잔여' 포함={'잔여' in text}")
+                print(
+                    f"[진단] {park_name} {ym_key}: 텍스트길이={len(text)}, "
+                    f"'생활관' 포함={'생활관' in text}, '잔여' 포함={'잔여' in text}"
+                )
                 if park_name == "내장산":
-                    print("[진단] 응답 앞부분:", text[:500].replace("\n", " | "))
+                    print("[진단] 내장산 응답 앞부분:", text[:500].replace("\n", " | "))
                 rendered = detect_rendered_month(text)
                 if rendered and rendered != (year, month):
-                    # 요청한 달과 실제로 렌더링된 달이 다르면 콘솔에 경고만 남김
-                    # (year/month 파라미터가 서버에서 무시되고 있다는 신호)
                     print(
                         f"[알림] {park_name}: {year}-{month:02d} 요청했지만 "
-                        f"실제로는 {rendered[0]}-{rendered[1]:02d} 데이터를 받았습니다. "
-                        f"(파라미터 반영 안 될 수 있음)"
+                        f"실제로는 {rendered[0]}-{rendered[1]:02d} 데이터를 받았습니다."
                     )
                 availability = parse_availability(text)
+                print(f"[확인] {park_name} {ym_key}: {len(availability)}일 데이터 조회")
             except Exception as e:
                 print(f"[오류] {park_name} {ym_key} 조회 실패: {e}")
                 continue
