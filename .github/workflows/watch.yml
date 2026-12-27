@@ -26,13 +26,13 @@ jobs:
       - name: Playwright 브라우저 설치
         run: |
           pip install playwright
-          playwright install --with-deps chromium
+          playwright install --with-deps chrome
 
       - name: 잔여 확인 스크립트 실행
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: python watcher.py
+        run: xvfb-run -a python watcher.py
 
       - name: 상태 파일(state.json) 변경사항 저장소에 커밋
         run: |
