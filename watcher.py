@@ -39,25 +39,51 @@ def next_year_month(year: int, month: int) -> tuple:
     return year, month + 1
 
 
+_session = requests.Session()
+_warmed = False
+
+
 def fetch_month_text(dept_id: str, year: int, month: int) -> str:
-    """해당 공원의 특정 연/월 페이지를 가져와서 순수 텍스트로 변환"""
+    """세션 쿠키/키를 먼저 받은 뒤 월별 현황을 조회"""
+    global _warmed
+    base = "https://reservation.knps.or.kr"
+    page = base + "/eco/searchEcoReservation.do"
     headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                      "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        "Accept-Language": "ko-KR,ko;q=0.9",
+        "Origin": base,
+        "Referer": page,
         "X-Requested-With": "XMLHttpRequest",
+        "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
     }
+
+    if not _warmed:
+        r1 = _session.get(page, headers={"User-Agent": headers["User-Agent"]}, timeout=15)
+        print(f"[진단] 사전접속 status={r1.status_code}, 쿠키={list(_session.cookies.keys())}")
+        try:
+            r2 = _session.get(base + "/getKnpskey.do", headers=headers, timeout=15)
+            print(f"[진단] getKnpskey status={r2.status_code}, 길이={len(r2.text)}, 앞부분={r2.text[:60]!r}")
+        except Exception as e:
+            print(f"[진단] getKnpskey 호출 실패: {e}")
+        _warmed = True
+
     payload = {
         "deptId": dept_id,
         "year": str(year),
         "month": f"{month:02d}",
         "ctgType": "01",
     }
-    res = requests.post(URL, data=payload, headers=headers, timeout=15)
+    res = _session.post(base + "/eco/searchEcoMonthReservation.do",
+                        data=payload, headers=headers, timeout=15)
     print(f"[진단] {dept_id} {year}-{month:02d}: status={res.status_code}, 응답크기={len(res.text)}")
     res.raise_for_status()
 
     from bs4 import BeautifulSoup
     soup = BeautifulSoup(res.text, "html.parser")
-    return soup.get_text("\n", strip=True)
+    text = soup.get_text("\n", strip=True)
+    print(f"[진단] 빈화면 여부={'선택된 생태탐방원이 없습니다' in text}")
+    return text
 
 
 def parse_availability(text: str) -> dict:
