@@ -72,11 +72,12 @@ def next_year_month(year: int, month: int) -> tuple:
 
 
 def fetch_month_html(page, dept_id: str, year: int, month: int) -> str:
-    key_status = page.evaluate(KEY_JS)
-    if key_status != 200:
-        print(f"[진단] getKnpsKey status={key_status}")
+    """사이트의 getData 함수를 그대로 호출해서 월 달력을 받는다."""
     with page.expect_navigation(wait_until="domcontentloaded", timeout=30000):
-        page.evaluate(SUBMIT_JS, [dept_id, str(year), f"{month:02d}"])
+        page.evaluate(
+            "([d, y, m]) => { getData(d, y, m, '01'); }",
+            [dept_id, str(year), f"{month:02d}"],
+        )
     return page.content()
 
 
