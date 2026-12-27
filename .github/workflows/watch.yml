@@ -23,6 +23,11 @@ jobs:
       - name: 필요한 라이브러리 설치
         run: pip install -r requirements.txt
 
+      - name: Playwright 브라우저 설치
+        run: |
+          pip install playwright
+          playwright install --with-deps chromium
+
       - name: 잔여 확인 스크립트 실행
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
