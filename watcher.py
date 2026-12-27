@@ -1,20 +1,20 @@
 # -*- coding: utf-8 -*-
 """
-국립공원 생태탐방원 잔여 알림 스크립트
- - 사이트 개편 대응: 세션 시작 + getKnpsKey 호출 후 월별 조회
+국립공원 생태탐방원 잔여 알림 스크립트 (Playwright 버전)
+ - 실제 브라우저로 사이트의 월 조회 동작(getKnpsKey -> 폼 제출)을 그대로 수행
  - 날짜는 data-usedt 속성에서 읽음
- - 조회 이상(빈 화면)이 전체로 번지면 텔레그램으로 1회 경고
+ - 조회 이상이 전체로 번지면 텔레그램으로 1회 경고
 """
 
 import json
 import os
 import re
-import time
 from datetime import date, timedelta
 
 import requests
 import holidays
 from bs4 import BeautifulSoup
+from playwright.sync_api import sync_playwright
 
 PARKS = {
     "북한산": "B971002",
@@ -25,10 +25,7 @@ PARKS = {
     "계룡산": "B163001",
 }
 
-BASE = "https://reservation.knps.or.kr"
-PAGE_URL = BASE + "/eco/searchEcoReservation.do"
-KEY_URL = BASE + "/common/getKnpsKey.do"
-MONTH_URL = BASE + "/eco/searchEcoMonthReservation.do"
+PAGE_URL = "https://reservation.knps.or.kr/eco/searchEcoReservation.do"
 STATE_FILE = "state.json"
 
 TELEGRAM_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN")
@@ -40,8 +37,32 @@ KR_HOLIDAYS = holidays.KR(years=range(today.year, today.year + 3))
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
 
-session = requests.Session()
-_key_logged = False
+KEY_JS = """
+async () => {
+  const r = await fetch('/common/getKnpsKey.do', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json; charset=utf-8'},
+    body: JSON.stringify({prdDvcd: 'E'})
+  });
+  return r.status;
+}
+"""
+
+SUBMIT_JS = """
+([deptId, year, month]) => {
+  const f = document.createElement('form');
+  f.method = 'post';
+  f.action = '/eco/searchEcoMonthReservation.do';
+  const vals = {deptId: deptId, year: year, month: month, ctgType: '01'};
+  for (const k in vals) {
+    const i = document.createElement('input');
+    i.type = 'hidden'; i.name = k; i.value = vals[k];
+    f.appendChild(i);
+  }
+  document.body.appendChild(f);
+  f.submit();
+}
+"""
 
 
 def next_year_month(year: int, month: int) -> tuple:
@@ -50,58 +71,17 @@ def next_year_month(year: int, month: int) -> tuple:
     return year, month + 1
 
 
-def start_session() -> None:
-    r = session.get(PAGE_URL, headers={"User-Agent": UA}, timeout=15)
-    print(f"[진단] 세션 시작 status={r.status_code}, 쿠키이름={list(session.cookies.keys())}")
-
-
-def fetch_month_html(dept_id: str, year: int, month: int) -> str:
-    global _key_logged
-    # 1) 브라우저처럼 키를 먼저 받음
-    kr = session.post(
-        KEY_URL,
-        json={"prdDvcd": "E"},
-        headers={
-            "User-Agent": UA,
-            "Origin": BASE,
-            "Referer": PAGE_URL,
-            "X-Requested-With": "XMLHttpRequest",
-        },
-        timeout=15,
-    )
-    if not _key_logged:
-        print(f"[진단] getKnpsKey status={kr.status_code}, 길이={len(kr.text)}, "
-              f"쿠키이름={list(session.cookies.keys())}")
-        try:
-            kj = kr.json()
-            print("[진단] 키 응답 구조:", {k: (type(v).__name__, len(str(v))) for k, v in kj.items()} if isinstance(kj, dict) else type(kj).__name__)
-        except Exception:
-            print("[진단] 키 응답이 JSON 아님, 앞 10자:", kr.text[:10].replace("\n", " "))
-        _key_logged = True
-
-    # 2) 월별 현황 조회 (브라우저의 폼 제출과 동일)
-    res = session.post(
-        MONTH_URL,
-        data={
-            "deptId": dept_id,
-            "year": str(year),
-            "month": f"{month:02d}",
-            "ctgType": "01",
-        },
-        headers={
-            "User-Agent": UA,
-            "Origin": BASE,
-            "Referer": PAGE_URL,
-            "Content-Type": "application/x-www-form-urlencoded",
-        },
-        timeout=15,
-    )
-    res.raise_for_status()
-    return res.text
+def fetch_month_html(page, dept_id: str, year: int, month: int) -> str:
+    key_status = page.evaluate(KEY_JS)
+    if key_status != 200:
+        print(f"[진단] getKnpsKey status={key_status}")
+    with page.expect_navigation(wait_until="domcontentloaded", timeout=30000):
+        page.evaluate(SUBMIT_JS, [dept_id, str(year), f"{month:02d}"])
+    return page.content()
 
 
 def parse_availability(html: str) -> dict:
-    """{date: 생활관 잔여수}. 판매 상태 N + 달력 사용 Y 가 아니면 0으로 취급."""
+    """{date: 생활관 잔여수}. 판매상태 N + 달력사용 Y가 아니면 0 처리."""
     soup = BeautifulSoup(html, "html.parser")
     result = {}
     for cell in soup.select("div.calendar-cell[data-usedt]"):
@@ -162,56 +142,63 @@ def main():
     total_requests = 0
     blank_count = 0
 
-    start_session()
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        ctx = browser.new_context(user_agent=UA, locale="ko-KR")
+        page = ctx.new_page()
+        page.goto(PAGE_URL, wait_until="domcontentloaded", timeout=30000)
+        print(f"[진단] 시작 페이지 로드: {page.title()}")
 
-    for park_name, dept_id in PARKS.items():
-        park_state = {}
-        old_park = old_state.get(dept_id, {})
+        for park_name, dept_id in PARKS.items():
+            park_state = {}
+            old_park = old_state.get(dept_id, {})
 
-        for year, month in target_months:
-            ym_key = f"{year:04d}-{month:02d}"
-            total_requests += 1
-            try:
-                html = fetch_month_html(dept_id, year, month)
-                parsed = parse_availability(html)
-            except Exception as e:
-                print(f"[오류] {park_name} {ym_key} 조회 실패: {e}")
-                blank_count += 1
-                if ym_key in old_park:
-                    park_state[ym_key] = old_park[ym_key]
-                continue
-
-            # 요청한 달의 날짜만 사용
-            availability = {d.day: c for d, c in parsed.items()
-                            if (d.year, d.month) == (year, month)}
-
-            if not availability:
-                blank_count += 1
-                print(f"[경고] {park_name} {ym_key}: 달력 데이터 없음 "
-                      f"(빈화면={'선택된 생태탐방원이 없습니다' in html}, 길이={len(html)})")
-                if ym_key in old_park:
-                    park_state[ym_key] = old_park[ym_key]
-                continue
-
-            open_days = sum(1 for c in availability.values() if c > 0)
-            print(f"[확인] {park_name} {ym_key}: {len(availability)}일 조회, 잔여 있는 날 {open_days}일")
-
-            park_state[ym_key] = {str(day): c for day, c in availability.items()}
-            old_availability = old_park.get(ym_key, {})
-
-            for day, count in availability.items():
-                d = date(year, month, day)
-                if not is_alert_day(d) or count <= 0:
+            for year, month in target_months:
+                ym_key = f"{year:04d}-{month:02d}"
+                total_requests += 1
+                try:
+                    html = fetch_month_html(page, dept_id, year, month)
+                    parsed = parse_availability(html)
+                except Exception as e:
+                    print(f"[오류] {park_name} {ym_key} 조회 실패: {e}")
+                    blank_count += 1
+                    if ym_key in old_park:
+                        park_state[ym_key] = old_park[ym_key]
+                    try:
+                        page.goto(PAGE_URL, wait_until="domcontentloaded", timeout=30000)
+                    except Exception:
+                        pass
                     continue
-                old_count = old_availability.get(str(day), old_availability.get(day, 0))
-                if old_count in (0, None):
-                    newly_available.append((park_name, d, count))
 
-            time.sleep(0.3)
+                availability = {d.day: c for d, c in parsed.items()
+                                if (d.year, d.month) == (year, month)}
 
-        new_state[dept_id] = park_state
+                if not availability:
+                    blank_count += 1
+                    print(f"[경고] {park_name} {ym_key}: 달력 데이터 없음 "
+                          f"(빈화면={'선택된 생태탐방원이 없습니다' in html}, 길이={len(html)})")
+                    if ym_key in old_park:
+                        park_state[ym_key] = old_park[ym_key]
+                    continue
 
-    # 조회 이상 감지: 전부 실패/빈 화면이면 1회만 경고
+                open_days = sum(1 for c in availability.values() if c > 0)
+                print(f"[확인] {park_name} {ym_key}: {len(availability)}일 조회, 잔여 있는 날 {open_days}일")
+
+                park_state[ym_key] = {str(day): c for day, c in availability.items()}
+                old_availability = old_park.get(ym_key, {})
+
+                for day, count in availability.items():
+                    d = date(year, month, day)
+                    if not is_alert_day(d) or count <= 0:
+                        continue
+                    old_count = old_availability.get(str(day), old_availability.get(day, 0))
+                    if old_count in (0, None):
+                        newly_available.append((park_name, d, count))
+
+            new_state[dept_id] = park_state
+
+        browser.close()
+
     broken = total_requests > 0 and blank_count == total_requests
     was_broken = old_state.get("_meta", {}).get("broken", False)
     new_state["_meta"] = {"broken": broken}
