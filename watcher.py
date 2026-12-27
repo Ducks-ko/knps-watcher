@@ -150,8 +150,8 @@ def main():
     blank_count = 0
 
     with sync_playwright() as p:
-        browser = p.chromium.launch()
-        ctx = browser.new_context(user_agent=UA, locale="ko-KR")
+        browser = p.chromium.launch(channel="chrome", headless=False)
+        ctx = browser.new_context(locale="ko-KR")
         page = ctx.new_page()
         page.goto(PAGE_URL, wait_until="domcontentloaded", timeout=30000)
         print(f"[진단] 시작 페이지 로드: {page.title()}")
