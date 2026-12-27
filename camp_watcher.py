@@ -21,6 +21,7 @@ from datetime import date, datetime, timedelta
 import requests
 from bs4 import BeautifulSoup
 import holidays
+from playwright.sync_api import sync_playwright
 
 # ----------------------------------------------------------------------
 # 1) 감시할 야영장 목록
@@ -40,28 +41,11 @@ CAMPSITES = [
     {"dept_id": "B042004", "dept_name": "내장호", "parent_dept_name": "내장산", "prd_ctg_id": "02032"},
 ]
 
-URL = "https://reservation.knps.or.kr/reservation/campsiteList.do"
+PAGE_URL = "https://reservation.knps.or.kr/reservation/searchSimpleCampReservation.do"
 STATE_FILE = "camp_state.json"
 
 TELEGRAM_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN")
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID")
-
-HEADERS = {
-    "Accept": "text/html, */*; q=0.01",
-    "Accept-Language": "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7",
-    "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
-    "Origin": "https://reservation.knps.or.kr",
-    "Referer": (
-        "https://reservation.knps.or.kr/"
-        "reservation/searchSimpleCampReservation.do"
-    ),
-    "User-Agent": (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) "
-        "Chrome/151.0.0.0 Safari/537.36"
-    ),
-    "X-Requested-With": "XMLHttpRequest",
-}
 
 WEEKDAY_KR = ["월", "화", "수", "목", "금", "토", "일"]
 
@@ -130,35 +114,36 @@ def parse_use_date(value: str):
 # ----------------------------------------------------------------------
 # 야영장 데이터 조회
 # ----------------------------------------------------------------------
-def fetch_campsite_availability(dept_id: str, dept_name: str, parent_dept_name: str, prd_ctg_id: str):
+def fetch_campsite_availability(page, dept_id: str, dept_name: str, parent_dept_name: str, prd_ctg_id: str):
     """
-    반환값: {date_str: [예약가능 호실명, ...]} 형태의 딕셔너리
-            NetFunnel 대기열 등으로 정상 응답이 아니면 None 반환 (이번 회차 스킵용)
+    사이트의 goCampProductDetail 함수를 호출해(대기열 포함) 응답을 가로챈다.
+    반환값: (예약가능 {날짜: 호실목록}, 조회된 날짜 집합). 실패하면 (None, None).
     """
-    payload = {
-        "dept_id": dept_id,
-        "dept_name": dept_name,
-        "parent_dept_name": parent_dept_name,
-        "prd_ctg_id": prd_ctg_id,
-        "isGreenpoint": "N",
-    }
-
-    session = requests.Session()
-    response = session.post(URL, headers=HEADERS, data=payload, timeout=30)
-
-    # 비정상 응답(대기열 등)이면 이번 회차는 조용히 건너뜀
-    if response.status_code != 200 or len(response.text) < 1000:
-        print(
-            f"[스킵] {parent_dept_name} {dept_name}: 비정상 응답 "
-            f"(status={response.status_code}, size={len(response.text)})"
-        )
+    try:
+        page.goto(PAGE_URL, wait_until="load", timeout=60000)
+        with page.expect_response(lambda r: "/reservation/campsiteList.do" in r.url,
+                                  timeout=90000) as info:
+            page.evaluate(
+                "([p, n, i, c]) => { goCampProductDetail(p, n, i, c); }",
+                [parent_dept_name, dept_name, dept_id, prd_ctg_id],
+            )
+        response = info.value
+        text = response.text()
+    except Exception as e:
+        print(f"[스킵] {parent_dept_name} {dept_name}: 조회 실패 ({str(e).splitlines()[0]})")
         return None, None
 
-    soup = BeautifulSoup(response.text, "html.parser")
+    if response.status != 200 or len(text) < 1000:
+        print(f"[스킵] {parent_dept_name} {dept_name}: 비정상 응답 "
+              f"(status={response.status}, size={len(text)})")
+        return None, None
+
+    soup = BeautifulSoup(text, "html.parser")
     items = soup.select("i.icon-reservation, i.icon-none-reservation, i.icon-end")
 
     if not items:
         print(f"[스킵] {parent_dept_name} {dept_name}: 데이터 항목을 찾지 못함 (구조 변경 가능성)")
+        print(f"[진단] 크기={len(text)}, 아이콘={sorted(set(re.findall(r'icon-[a-z-]+', text)))[:10]}")
         return None, None
 
     availability = {}  # {"YYYYMMDD": [호실명, ...]}  (예약가능만)
@@ -219,14 +204,23 @@ def main():
     all_ranges = {}  # 진단용: 사이트별 전체 조회 날짜 범위(매진 포함)
     newly_available = []  # (공원, 야영장, 날짜, 호실목록)
 
-    for site in CAMPSITES:
+    with sync_playwright() as p:
+        browser = p.chromium.launch(channel="chrome", headless=False)
+        page = browser.new_context(locale="ko-KR").new_page()
+        results = [
+            (site, fetch_campsite_availability(
+                page, site["dept_id"], site["dept_name"],
+                site["parent_dept_name"], site["prd_ctg_id"]))
+            for site in CAMPSITES
+        ]
+        browser.close()
+
+    failed = 0
+    for site, (availability, all_dates_seen) in results:
         key = f"{site['parent_dept_name']}-{site['dept_name']}"
 
-        availability, all_dates_seen = fetch_campsite_availability(
-            site["dept_id"], site["dept_name"], site["parent_dept_name"], site["prd_ctg_id"]
-        )
-
         if availability is None:
+            failed += 1
             # 이번 회차 조회 실패 -> 이전 상태를 그대로 유지해서 다음 회차에 재시도
             new_state[key] = old_state.get(key, {})
             continue
@@ -249,6 +243,13 @@ def main():
                 newly_available.append(
                     (site["parent_dept_name"], site["dept_name"], d, rooms)
                 )
+
+    # 전체 조회 실패 시 텔레그램으로 1회 경고
+    broken = failed == len(CAMPSITES)
+    if broken and not old_state.get("_meta", {}).get("broken", False):
+        send_telegram("⚠️ 야영장 조회 이상: 모든 야영장의 데이터를 받지 못했습니다. "
+                      "사이트 변경 여부를 확인해 주세요.")
+    new_state["_meta"] = {"broken": broken}
 
     save_state(new_state)
 
